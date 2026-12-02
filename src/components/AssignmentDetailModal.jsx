@@ -40,8 +40,9 @@ import {
   getMoodleFileUrl,
   downloadMoodleFile,
 } from '../services/moodle/api';
-import { exportAssignmentToSarvestan, getToneForCourse, TONE_STYLES } from '../services/sarvestanBridge';
+import { exportAssignmentToSarvestan, getToneForCourse, getDisplayUserName, TONE_STYLES } from '../services/sarvestanBridge';
 import DocumentViewerModal from './DocumentViewerModal';
+import PhotoToPdfStudioModal from './PhotoToPdfStudioModal';
 import { convertImagesToPdf } from '../utils/imageToPdf';
 import {
   cleanPersianText,
@@ -72,14 +73,18 @@ export default function AssignmentDetailModal({ assignment, onClose, onSubmitted
   const [selectedPhotos, setSelectedPhotos] = useState([]);
   const [convertingPdf, setConvertingPdf] = useState(false);
 
+  const [usePersianStudentName, setUsePersianStudentName] = useState(false);
+
   // فرمت استاندارد دانشگاه: کد دانشجویی _ نام دانشجو _ نام تکلیف
-  const computeStandardFilename = (customExt = '.pdf') => {
+  const computeStandardFilename = (customExt = '.pdf', preferPersian = usePersianStudentName) => {
     let studentId = String(siteInfo?.username || session?.username || '').trim();
     if (!studentId || studentId.includes('demo') || studentId.includes('دانشجو')) {
       studentId = '40100001';
     }
 
-    let studentName = String(siteInfo?.fullname || '').trim();
+    let studentName = preferPersian
+      ? String(getDisplayUserName(siteInfo) || siteInfo?.fullname || '').trim()
+      : String(siteInfo?.fullname || '').trim();
     if (!studentName || studentName.includes('دمو')) {
       studentName = 'دانشجو';
     }
@@ -300,7 +305,7 @@ export default function AssignmentDetailModal({ assignment, onClose, onSubmitted
 
   const modalNode = (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-4 pb-20 sm:pb-4 pointer-events-auto">
+      <div className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center p-0 sm:p-4 pointer-events-auto">
         {/* پس‌زمینه تاریک با انیمیشن فید */}
         <motion.div
           initial={{ opacity: 0 }}
@@ -310,14 +315,18 @@ export default function AssignmentDetailModal({ assignment, onClose, onSubmitted
           className="absolute inset-0 bg-black/65 backdrop-blur-md"
         />
 
-        {/* کارت مدال با پاپ‌آپ فنری سبک سروستان */}
+        {/* شیت پایین متصل به لبه صفحه سبک سروستان */}
         <motion.div
-          initial={{ opacity: 0, scale: 0.94, y: 24 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.94, y: 24 }}
-          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-          className="sarv-card relative z-10 w-full max-w-2xl max-h-[85vh] sm:max-h-[90vh] flex flex-col shadow-2xl overflow-hidden border border-base-500/40 bg-base text-base-content"
+          initial={{ opacity: 0, y: 48 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 48 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+          className="sarv-card relative z-10 w-full max-w-2xl max-h-[90vh] sm:max-h-[88vh] flex flex-col shadow-2xl overflow-hidden rounded-t-[28px] rounded-b-none sm:rounded-3xl border border-b-0 sm:border-b border-base-500/40 bg-base text-base-content pb-[env(safe-area-inset-bottom,0px)]"
         >
+          {/* دستگیره شیت در موبایل */}
+          <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0 bg-base-500/10">
+            <div className="w-10 h-1 rounded-full bg-base-500/40" />
+          </div>
           {/* سربرگ پنجره */}
           <div className="p-4 border-b border-base-500/20 flex items-center justify-between gap-3 bg-base-500/10">
             <div className="min-w-0 flex-1">
@@ -723,152 +732,7 @@ export default function AssignmentDetailModal({ assignment, onClose, onSubmitted
                   </div>
                 )}
 
-                {/* ابزار تبدیل عکس به PDF */}
-                {showImageToPdf && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="p-3.5 rounded-2xl bg-purple-500/10 border border-purple-500/30 space-y-3"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Camera className="w-4 h-4 text-purple-600" />
-                        <h5 className="text-xs font-black text-base-content">
-                          تبدیل و ادغام عکس‌های برگه به فایل PDF
-                        </h5>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowImageToPdf(false);
-                          setSelectedPhotos([]);
-                        }}
-                        className="text-neutral hover:text-base-content text-xs p-1 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <p className="text-[11px] text-neutral leading-relaxed">
-                      عکس‌های گرفته‌شده از برگه‌های دست‌نویس را به ترتیب اضافه کنید تا مهستان آنها را در قالب یک فایل PDF استاندارد و کم‌حجم ترکیب کند.
-                    </p>
-
-                    <div className="relative">
-                      <input
-                        type="file"
-                        id="camera-photos-input"
-                        multiple
-                        accept="image/*"
-                        onChange={(e) => {
-                          const files = Array.from(e.target.files || []);
-                          if (files.length > 0) {
-                            setSelectedPhotos((prev) => [...prev, ...files]);
-                          }
-                        }}
-                        className="hidden"
-                      />
-                      <label
-                        htmlFor="camera-photos-input"
-                        className="p-3 rounded-xl border border-dashed border-purple-500/40 hover:bg-purple-500/15 flex items-center justify-center gap-2 cursor-pointer transition text-center text-xs font-bold text-purple-600"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>افزودن عکس برگه‌ها (صفحه به صفحه)</span>
-                      </label>
-                    </div>
-
-                    {selectedPhotos.length > 0 && (
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between text-[11px] text-neutral font-bold">
-                          <span>تعداد صفحات انتخاب‌شده: {toFaDigits(selectedPhotos.length)} صفحه</span>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedPhotos([])}
-                            className="text-error hover:underline text-[10px] cursor-pointer"
-                          >
-                            پاک‌سازی عکس‌ها
-                          </button>
-                        </div>
-
-                        <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                          {selectedPhotos.map((photo, pIdx) => (
-                            <div
-                              key={pIdx}
-                              className="relative p-1.5 rounded-xl bg-base-100 border border-base-500/25 flex flex-col items-center text-center group"
-                            >
-                              <div className="w-full h-16 rounded-lg bg-base-500/20 overflow-hidden mb-1 flex items-center justify-center">
-                                <img
-                                  src={URL.createObjectURL(photo)}
-                                  alt={photo.name}
-                                  className="w-full h-full object-cover"
-                                />
-                              </div>
-                              <span className="text-[10px] font-bold text-base-content truncate w-full">
-                                صفحه {toFaDigits(pIdx + 1)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSelectedPhotos((prev) => prev.filter((_, i) => i !== pIdx))
-                                }
-                                className="absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full bg-error text-white flex items-center justify-center text-[10px] shadow-sm cursor-pointer"
-                                title="حذف این صفحه"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-
-                        {/* نام فایل خروجی طبق استاندارد دانشگاه */}
-                        <div className="space-y-1.5 p-3 rounded-xl bg-base-100 border border-purple-500/25">
-                          <div className="flex items-center justify-between text-[11px] font-bold">
-                            <label htmlFor="custom-pdf-name-input" className="text-base-content flex items-center gap-1.5">
-                              <span>نام فایل خروجی PDF (استاندارد دانشگاه):</span>
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() => setCustomPdfName(computeStandardFilename('.pdf'))}
-                              className="text-purple-600 hover:underline text-[10px] font-bold cursor-pointer"
-                            >
-                              بازنشانی به استاندارد
-                            </button>
-                          </div>
-                          <input
-                            id="custom-pdf-name-input"
-                            type="text"
-                            value={customPdfName}
-                            onChange={(e) => setCustomPdfName(e.target.value)}
-                            placeholder="40123456_AliRezaei_HW1.pdf"
-                            className="w-full px-3 py-1.5 rounded-lg bg-base-500/10 border border-base-500/30 text-xs font-mono text-base-content focus:outline-none focus:border-purple-500 transition text-left dir-ltr"
-                            dir="ltr"
-                          />
-                          <p className="text-[10px] text-neutral">
-                            فرمت استاندارد دانشگاه: <span className="font-mono text-purple-600 font-bold">کد دانشجویی _ نام دانشجو _ نام تکلیف</span>
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={handleConvertPhotos}
-                          disabled={convertingPdf}
-                          className="w-full py-2.5 rounded-xl bg-purple-600 text-white text-xs font-black hover:bg-purple-700 active:scale-98 transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md disabled:opacity-50"
-                        >
-                          {convertingPdf ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>در حال فشرده‌سازی و تولید PDF...</span>
-                            </>
-                          ) : (
-                            <>
-                              <FileCheck className="w-3.5 h-3.5" />
-                              <span>ساخت و الصاق PDF نهایی به تکلیف</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    )}
-                  </motion.div>
-                )}
+                {/* استودیوی ساخت PDF در مودال اختصاصی باز می‌شود */}
               </div>
 
               {/* بخش پاسخ متنی */}
@@ -944,6 +808,18 @@ export default function AssignmentDetailModal({ assignment, onClose, onSubmitted
             onClose={() => setPreviewFile(null)}
           />
         )}
+
+        {/* استودیوی پیشرفته اسکن و ساخت PDF تکلیف */}
+        <PhotoToPdfStudioModal
+          isOpen={showImageToPdf}
+          onClose={() => setShowImageToPdf(false)}
+          defaultFilename={customPdfName || computeStandardFilename('.pdf')}
+          token={session?.token}
+          onAttachPdf={(pdfFile) => {
+            setSelectedFile(pdfFile);
+            setShowImageToPdf(false);
+          }}
+        />
       </div>
     </AnimatePresence>
   );

@@ -1,6 +1,7 @@
 import React from 'react';
 import { BookOpen, CheckSquare, Calendar, Settings, MessageSquare } from 'lucide-react';
 import { motion, LayoutGroup } from 'framer-motion';
+import LiquidGlassSurface from './LiquidGlassSurface';
 import { toFaDigits } from '../utils/persianUtils';
 
 const NAV_ITEMS = [
@@ -35,7 +36,11 @@ export default function BottomNav({ activeTab, onChangeTab, assignmentBadgeCount
 
       <div className="relative mx-auto max-w-[440px] px-2.5 pb-2.5 pt-0 pointer-events-auto">
         <LayoutGroup id="mehestanBottomNav">
-          <div className="relative rounded-[22px] bg-base/95 backdrop-blur-md border border-base-500/70 shadow-[0_8px_20px_-4px_rgba(0,0,0,0.35)] px-1.5 py-1 grid grid-cols-5 gap-1 items-center">
+          <LiquidGlassSurface
+            dir="rtl"
+            className="relative rounded-[22px] shadow-[0_10px_28px_-6px_rgba(0,0,0,0.42)] px-1.5 py-1 grid grid-cols-5 gap-1 items-center [[datatheme*='sharp']_&]:rounded-none"
+            fallbackClassName="relative rounded-[22px] bg-base/95 backdrop-blur-md border border-base-500/70 shadow-[0_8px_20px_-4px_rgba(0,0,0,0.35)] px-1.5 py-1 grid grid-cols-5 gap-1 items-center [[datatheme*='sharp']_&]:rounded-none"
+          >
             {NAV_ITEMS.map((item) => {
               const { id, label, Icon, activeColor } = item;
               const isActive = activeTab === id;
@@ -91,7 +96,7 @@ export default function BottomNav({ activeTab, onChangeTab, assignmentBadgeCount
                 </button>
               );
             })}
-          </div>
+          </LiquidGlassSurface>
         </LayoutGroup>
       </div>
     </nav>

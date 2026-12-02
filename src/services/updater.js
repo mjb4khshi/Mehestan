@@ -3,7 +3,7 @@
  * Repository: mjb4khshi/Mehestan
  */
 
-export const CURRENT_VERSION = '1.0.0';
+export const CURRENT_VERSION = '1.1';
 export const VERSION_CODENAME = 'نصیر';
 export const VERSION_DISPLAY_NAME = '۱٫۰٫۰ نصیر';
 export const GITHUB_REPO = 'mjb4khshi/Mehestan';

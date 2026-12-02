@@ -2,7 +2,7 @@
  * پل ارتباطی رسمی مهستان و سروستان (Sarvestan Cross-App Bridge)
  * همگام‌سازی دروس، اساتید، رنگ‌ها، برنامه هفتگی و انتقال تکالیف به تقویم و پلنر
  */
-import { cleanCourseCode, cleanCourseName, cleanPersianText } from '../utils/persianUtils';
+import { cleanCourseCode, cleanCourseName, cleanPersianText } from '../utils/persianUtils.js';
 
 export const COURSE_TONES = ['primary', 'info', 'success', 'secondary', 'accent', 'warn', 'danger'];
 
@@ -72,71 +72,183 @@ function readJsonSafe(key, fallback = null) {
 }
 
 /**
+ * ساخت متن زمان کلاس از فیلدهای daySlots یا day/time
+ */
+function buildClassTimeFromRecord(c) {
+  if (!c) return '';
+  if (c.classTime && String(c.classTime).trim()) return String(c.classTime).trim();
+  if (Array.isArray(c.daySlots) && c.daySlots.length > 0) {
+    const parts = c.daySlots
+      .map((slot) => {
+        if (!slot) return '';
+        if (typeof slot === 'string') return slot.trim();
+        const d = slot.day || slot.dayName || '';
+        const t = slot.time || (slot.start && slot.end ? `${slot.start}-${slot.end}` : slot.start || '');
+        return [d, t].filter(Boolean).join(' ').trim();
+      })
+      .filter(Boolean);
+    if (parts.length > 0) return parts.join(' | ');
+  }
+  const day = c.day || c.dayName || '';
+  const time = c.time || (c.startTime && c.endTime ? `${c.startTime}-${c.endTime}` : '');
+  return [day, time].filter(Boolean).join(' ').trim();
+}
+
+function isNonEmpty(val) {
+  if (val === null || val === undefined) return false;
+  if (Array.isArray(val)) return val.length > 0;
+  return String(val).trim() !== '';
+}
+
+/**
  * دریافت کلیه دروس موجود در سروستان (برنامه هفتگی + کارنامه + داده‌های همگام‌شده)
+ * با ادغام هوشمند رکوردهای هم‌کد/هم‌نام و اولویت پایین‌تر برای حل‌تمرین (ta)
  */
 export function getSarvestanCourses() {
-  const result = [];
-  const seen = new Set();
+  const mergedList = [];
 
-  const addCourse = (c) => {
-    if (!c) return;
-    const key = (c.code || c.id || '') + '::' + (c.name || c.title || '');
-    if (!key.trim() || seen.has(key)) return;
-    seen.add(key);
-    result.push({
-      code: c.code || c.id || '',
-      name: c.name || c.title || '',
-      title: c.title || c.name || '',
-      group: c.group || '',
-      professor: c.professor || '',
-      units: c.units || '',
-      classTime: c.classTime || '',
-      room: c.room || '',
-      color: c.color || '',
+  const normalizeRecord = (c) => {
+    const rawCode = c.code || c.id || '';
+    const rawName = c.name || c.title || c.course || '';
+    const classTime = buildClassTimeFromRecord(c);
+    const room = c.room || c.hall || '';
+    return {
+      code: rawCode ? String(rawCode).trim() : '',
+      name: rawName ? String(rawName).trim() : '',
+      title: (c.title || c.name || c.course || '').toString().trim(),
+      group: c.group !== undefined && c.group !== null ? String(c.group).trim() : '',
+      professor: c.professor ? String(c.professor).trim() : '',
+      units: c.units !== undefined && c.units !== null ? String(c.units).trim() : '',
+      classTime,
+      room: room ? String(room).trim() : '',
+      hall: c.hall ? String(c.hall).trim() : '',
+      color: c.color ? String(c.color).trim() : '',
+      day: c.day ? String(c.day).trim() : '',
+      time: c.time ? String(c.time).trim() : '',
+      daySlots: Array.isArray(c.daySlots) ? c.daySlots : [],
+      classType: c.classType || '',
+    };
+  };
+
+  const addOrMergeCourse = (raw) => {
+    if (!raw || typeof raw !== 'object') return;
+    const incoming = normalizeRecord(raw);
+    const inCore = extractCoreDigits(incoming.code);
+    const inCleanCode = cleanCourseCode(incoming.code);
+    const inCleanName = cleanCourseName(incoming.name || incoming.title);
+    if (!inCore && !inCleanCode && !inCleanName) return;
+
+    const existing = mergedList.find((item) => {
+      const exCore = extractCoreDigits(item.code);
+      const exCleanCode = cleanCourseCode(item.code);
+      const exCleanName = cleanCourseName(item.name || item.title);
+      if (inCore && exCore && inCore === exCore) return true;
+      if (inCleanCode && exCleanCode && inCleanCode === exCleanCode) return true;
+      if (inCleanName && exCleanName && inCleanName === exCleanName) return true;
+      return false;
     });
+
+    if (!existing) {
+      mergedList.push(incoming);
+      return;
+    }
+
+    const existingIsTa = existing.classType === 'ta';
+    const incomingIsTa = incoming.classType === 'ta';
+    const preferIncoming = existingIsTa && !incomingIsTa;
+
+    const fields = ['code', 'name', 'title', 'group', 'professor', 'units', 'classTime', 'room', 'hall', 'color', 'day', 'time', 'daySlots'];
+    for (const f of fields) {
+      if (preferIncoming) {
+        if (isNonEmpty(incoming[f])) existing[f] = incoming[f];
+      } else {
+        if (!isNonEmpty(existing[f]) && isNonEmpty(incoming[f])) existing[f] = incoming[f];
+      }
+    }
+    if (preferIncoming && incoming.classType !== undefined) {
+      existing.classType = incoming.classType;
+    }
   };
 
   // ۱. بررسی داده‌های مستقیم برنامه هفتگی سروستان در LocalStorage
   const schedule = readJsonSafe('sarvestan_live_schedule', {});
   if (typeof schedule === 'object' && schedule !== null) {
     Object.values(schedule).forEach((list) => {
-      if (Array.isArray(list)) list.forEach(addCourse);
+      if (Array.isArray(list)) list.forEach(addOrMergeCourse);
     });
   }
 
   // ۲. بررسی دیتای دروس جاری سروستان
   const liveCourses = readJsonSafe('sarvestan_live_courses', []);
   if (Array.isArray(liveCourses)) {
-    liveCourses.forEach(addCourse);
+    liveCourses.forEach(addOrMergeCourse);
   }
 
   // ۳. بررسی بسته اختصاصی همگام‌سازی شده بین دو اپلیکیشن
   const syncedData = readJsonSafe('mehestan_sarvestan_synced_data', null);
   if (syncedData) {
-    if (Array.isArray(syncedData.schedule)) syncedData.schedule.forEach(addCourse);
-    if (Array.isArray(syncedData.courses)) syncedData.courses.forEach(addCourse);
+    if (Array.isArray(syncedData.schedule)) syncedData.schedule.forEach(addOrMergeCourse);
+    if (Array.isArray(syncedData.courses)) syncedData.courses.forEach(addOrMergeCourse);
   }
 
-  return result;
+  return mergedList;
 }
 
 /**
- * استخراج اعداد خالص از کد درس جهت تطبیق هوشمند
+ * استخراج اعداد خالص از کد درس جهت تطبیق هوشمند با حذف کدهای ترم/سال (مثلاً 14042، 4041، 4051)
  * مثال: «60-6660102-4051» -> «6660102»
  */
 function extractCoreDigits(code) {
   if (!code) return '';
-  const digits = String(code).replace(/\D/g, '');
-  if (!digits) return '';
-  const matches = String(code).match(/\d{5,8}/g);
+  const str = String(code).trim();
+  const isTermCode = (seg) => /^1?40[0-9][12]$/.test(seg);
+
+  const segments = str
+    .split(/[^0-9]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !isTermCode(s));
+
+  const fiveToSeven = segments.filter((s) => s.length >= 5 && s.length <= 7);
+  if (fiveToSeven.length > 0) {
+    return fiveToSeven.sort((a, b) => b.length - a.length)[0];
+  }
+
+  const fiveToEight = segments.filter((s) => s.length >= 5 && s.length <= 8);
+  if (fiveToEight.length > 0) {
+    return fiveToEight[0];
+  }
+
+  const cleanedStr = str.replace(/(?:^|[^0-9])1?40[0-9][12](?=[^0-9]|$)/g, ' ');
+  const matches = cleanedStr.match(/\d{5,7}/g) || cleanedStr.match(/\d{5,8}/g);
   if (matches && matches.length > 0) {
     return matches[0];
   }
-  return digits;
+
+  const fallbackDigits = segments.join('');
+  return fallbackDigits || '';
 }
 
+function extractCourseLevelNumber(text) {
+  if (!text) return '';
+  const normalized = cleanPersianText(String(text))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/\bIII\b/gi, '3')
+    .replace(/\bII\b/gi, '2')
+    .replace(/\bI\b/gi, '1');
+  const m = normalized.match(/(?:^|\s)([1-4])(?:\s|$)/);
+  return m ? m[1] : '';
+}
+
+function isLabOrWorkshop(text) {
+  if (!text) return false;
+  const norm = cleanPersianText(String(text));
+  return /(?:آزمایشگاه|کارگاه|عملی|حل تمرین|\bآز\b)/.test(norm);
+}
+
+const GENERIC_COURSE_WORDS = new Set(['اصول', 'مبانی', 'مقدمه', 'مهندسی', 'عمومی', 'کاربردی', 'پیشرفته', 'تخصصی', 'درس']);
+
 /**
- * تطبیق درس مودل با درس‌های سروستان
+ * تطبیق امتیازمحور درس مودل با درس‌های سروستان
  */
 export function matchCourseWithSarvestan(moodleCourse, sarvCourses = null) {
   if (!moodleCourse) return null;
@@ -150,39 +262,78 @@ export function matchCourseWithSarvestan(moodleCourse, sarvCourses = null) {
   const mCode = cleanCourseCode(rawCode);
   const mCoreDigits = extractCoreDigits(rawCode) || extractCoreDigits(rawName);
   const mName = cleanCourseName(rawName);
+  const mLevel = extractCourseLevelNumber(mName);
+  const mIsLab = isLabOrWorkshop(rawName);
 
-  // ۱. تطبیق بر اساس هسته ارقام کد درس (Core Digits Match)
-  if (mCoreDigits) {
-    const byCode = list.find((sc) => {
-      const sCore = extractCoreDigits(sc.code || sc.id || '');
-      return sCore && (sCore === mCoreDigits || sCore.includes(mCoreDigits) || mCoreDigits.includes(sCore));
-    });
-    if (byCode) return byCode;
+  let bestCandidate = null;
+  let bestScore = 0;
+
+  for (const sc of list) {
+    let score = 0;
+    const sRawCode = sc.code || sc.id || '';
+    const sCore = extractCoreDigits(sRawCode);
+    const sCode = cleanCourseCode(sRawCode);
+    const sRawName = sc.name || sc.title || sc.course || '';
+    const sName = cleanCourseName(sRawName);
+
+    if (mCoreDigits && sCore) {
+      if (sCore === mCoreDigits) {
+        score += 120;
+      } else if (mCoreDigits.length >= 5 && sCore.length >= 5 && (sCore.includes(mCoreDigits) || mCoreDigits.includes(sCore))) {
+        score += 70;
+      }
+    }
+
+    if (mCode && sCode) {
+      if (sCode === mCode) {
+        score += 90;
+      } else if (mCode.length >= 5 && sCode.length >= 5 && (sCode.includes(mCode) || mCode.includes(sCode))) {
+        score += 45;
+      }
+    }
+
+    if (mName && sName) {
+      if (sName === mName) {
+        score += 100;
+      } else {
+        if (sName.includes(mName) || mName.includes(sName)) {
+          score += 45;
+        }
+        const sWords = sName.split(/\s+/).filter((w) => w.length >= 3 && !GENERIC_COURSE_WORDS.has(w));
+        const mWords = mName.split(/\s+/).filter((w) => w.length >= 3 && !GENERIC_COURSE_WORDS.has(w));
+        if (sWords.length > 0 && mWords.length > 0) {
+          const overlap = sWords.filter((sw) => mWords.includes(sw)).length;
+          if (overlap > 0) {
+            const ratio = overlap / Math.max(sWords.length, mWords.length);
+            score += overlap * 18 + Math.round(ratio * 25);
+          }
+        }
+      }
+
+      const sLevel = extractCourseLevelNumber(sName);
+      if (mLevel && sLevel) {
+        score += mLevel === sLevel ? 25 : -65;
+      } else if ((mLevel && !sLevel) || (!mLevel && sLevel)) {
+        score -= 15;
+      }
+
+      const sIsLab = isLabOrWorkshop(sRawName);
+      if (mIsLab !== sIsLab) {
+        score -= 55;
+      }
+    }
+
+    if (sc.classType !== 'ta' && score > 0) {
+      score += 2;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestCandidate = sc;
+    }
   }
 
-  // ۲. تطبیق بر اساس کد کامل پاکسازی‌شده
-  if (mCode) {
-    const byFullCode = list.find((sc) => {
-      const sCode = cleanCourseCode(sc.code || sc.id || '');
-      return sCode && (sCode === mCode || sCode.includes(mCode) || mCode.includes(sCode));
-    });
-    if (byFullCode) return byFullCode;
-  }
-
-  // ۳. تطبیق بر اساس نام درس (برابری کامل، زیررشته یا اشتراک کلمات کلیدی نظیر «استاتیک»)
-  if (mName) {
-    const byName = list.find((sc) => {
-      const sName = cleanCourseName(sc.name || sc.title || sc.course || '');
-      if (!sName) return false;
-      if (sName === mName || sName.includes(mName) || mName.includes(sName)) return true;
-      const sWords = sName.split(/\s+/).filter((w) => w.length >= 4);
-      const mWords = mName.split(/\s+/).filter((w) => w.length >= 4);
-      return sWords.some((sw) => mWords.includes(sw));
-    });
-    if (byName) return byName;
-  }
-
-  return null;
+  return bestScore >= 40 ? bestCandidate : null;
 }
 
 /**
@@ -283,9 +434,7 @@ export function initSarvestanBridgeListener(onDataReceived) {
       bc.onmessage = (event) => {
         const { type, payload } = event.data || {};
         if (type === 'SARVESTAN_DATA_RESPONSE' && payload) {
-          try {
-            localStorage.setItem('mehestan_sarvestan_synced_data', JSON.stringify(payload));
-          } catch {}
+          saveSyncedSarvestanData(payload);
           if (typeof onDataReceived === 'function') {
             onDataReceived(payload);
           }
@@ -429,7 +578,7 @@ export function requestSarvestanScheduleSync() {
 }
 
 /**
- * ذخیره داده‌های همگام‌شده سروستان (برنامه، دروس، رنگ‌ها) در حافظه محلی
+ * ذخیره داده‌های همگام‌شده سروستان (برنامه، دروس، رنگ‌ها، پروفایل) در حافظه محلی
  */
 export function saveSyncedSarvestanData(data) {
   if (!data) return false;
@@ -442,6 +591,9 @@ export function saveSyncedSarvestanData(data) {
     if (payload.schedule) {
       localStorage.setItem('sarvestan_live_schedule', JSON.stringify(payload.schedule));
     }
+    if (payload.profile && typeof payload.profile === 'object') {
+      localStorage.setItem('sarvestan_live_profile', JSON.stringify(payload.profile));
+    }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('sarvestanDataSynced', { detail: payload }));
     }
@@ -450,6 +602,38 @@ export function saveSyncedSarvestanData(data) {
     console.warn('Failed to save synced Sarvestan data:', err);
     return false;
   }
+}
+
+/**
+ * دریافت پروفایل دانشجو از داده‌های همگام‌شده سروستان
+ */
+export function getSarvestanProfile() {
+  const direct = readJsonSafe('sarvestan_live_profile', null);
+  if (direct && typeof direct === 'object') return direct;
+  const synced = readJsonSafe('mehestan_sarvestan_synced_data', null);
+  if (synced?.profile && typeof synced.profile === 'object') return synced.profile;
+  return null;
+}
+
+/**
+ * دریافت نام نمایشی کاربر با اولویت نام فارسی سروستان و فالبک نام مودل
+ */
+export function getDisplayUserName(siteInfo, { firstNameOnly = false } = {}) {
+  const profile = getSarvestanProfile();
+  const sarvFirst = cleanPersianText(profile?.firstName || '');
+  const sarvFull = cleanPersianText(profile?.fullName || '');
+
+  if (firstNameOnly) {
+    if (sarvFirst) return sarvFirst;
+    if (sarvFull) return sarvFull.split(/\s+/)[0] || sarvFull;
+    const moodleFull = cleanPersianText(siteInfo?.fullname || '');
+    const moodleFirst = cleanPersianText(siteInfo?.firstname || '');
+    return moodleFirst || (moodleFull ? moodleFull.split(/\s+/)[0] : '') || 'دانشجو';
+  }
+
+  if (sarvFull) return sarvFull;
+  if (sarvFirst) return sarvFirst;
+  return cleanPersianText(siteInfo?.fullname || '') || 'دانشجو';
 }
 
 /**

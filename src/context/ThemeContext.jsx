@@ -2,6 +2,17 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 
 export const MEHESTAN_THEMES = [
   {
+    id: 'gta6-arak',
+    name: 'Grand Theft Arak',
+    persianName: 'دزدی بزرگ اراک',
+    mode: 'dark',
+    primary: '#ff2e97',
+    base: '#13081c',
+    accent: '#ff9636',
+    isLimited: true,
+    badge: 'محدود',
+  },
+  {
     id: 'persian-dark',
     name: 'Persian Dark',
     persianName: 'ایرانی تاریک',
@@ -210,6 +221,7 @@ export function ThemeProvider({ children }) {
     <ThemeContext.Provider
       value={{
         theme,
+        currentTheme: theme,
         setTheme,
         toggleTheme,
         themes: MEHESTAN_THEMES,

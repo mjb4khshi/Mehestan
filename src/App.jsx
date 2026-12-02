@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import { useMoodleAuth } from './context/MoodleAuthContext';
+import { useAnimationLevel } from './services/animationSettings';
 import { checkAndDispatchMoodleNotifications } from './services/moodleNotifications';
 import TopBar from './components/TopBar';
 import BottomNav from './components/BottomNav';
+import DownloadToast from './components/DownloadToast';
 import LoginScreen from './screens/LoginScreen';
 import HomeScreen from './screens/HomeScreen';
 import CourseDetailScreen from './screens/CourseDetailScreen';
@@ -45,6 +47,7 @@ const pageVariants = {
 
 export default function App() {
   const { isAuthenticated, assignments, session, siteInfo } = useMoodleAuth();
+  const [animLevel] = useAnimationLevel();
   const [activeTab, setActiveTab] = useState('courses');
   const [selectedCourse, setSelectedCourse] = useState(null);
   const [slideDir, setSlideDir] = useState(0);
@@ -60,7 +63,11 @@ export default function App() {
   }, [isAuthenticated, session, siteInfo]);
 
   if (!isAuthenticated) {
-    return <LoginScreen />;
+    return (
+      <MotionConfig reducedMotion={animLevel === 0 ? 'always' : 'user'}>
+        <LoginScreen />
+      </MotionConfig>
+    );
   }
 
   const nowSec = Math.floor(Date.now() / 1000);
@@ -141,6 +148,7 @@ export default function App() {
   };
 
   return (
+    <MotionConfig reducedMotion={animLevel === 0 ? 'always' : 'user'}>
     <div className="min-h-full bg-base text-base-content selection:bg-primary/30 selection:text-primary">
       <div className="lg:flex lg:justify-center lg:items-stretch lg:gap-4 lg:px-4">
         <div className="mobile-shell min-h-screen relative flex flex-col justify-between">
@@ -192,8 +200,10 @@ export default function App() {
             onChangeTab={handleChangeTab}
             assignmentBadgeCount={pendingCount}
           />
+          <DownloadToast token={session?.token} />
         </div>
       </div>
     </div>
+    </MotionConfig>
   );
 }

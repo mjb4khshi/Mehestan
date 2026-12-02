@@ -1,12 +1,14 @@
 {
   "name": "mehestan-app",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "prebuild": "node scripts/copy-pdfjs-assets.mjs",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "postinstall": "node scripts/copy-pdfjs-assets.mjs"
   },
   "dependencies": {
     "@capacitor/app": "^8.1.2",
@@ -14,8 +16,9 @@
     "@capacitor/core": "^8.5.3",
     "canvas-confetti": "^1.9.4",
     "framer-motion": "^12.4.7",
+    "glisse": "^1.0.2",
     "lucide-react": "^1.16.0",
-    "pdfjs-dist": "^3.11.174",
+    "pdfjs-dist": "^4.10.38",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "sarv-ui": "file:./sarv-ui-0.3.1.tgz",

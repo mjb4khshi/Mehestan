@@ -33,8 +33,10 @@ import {
   syncAllWithSarvestan,
   exportAssignmentsAsIcs,
   requestSarvestanScheduleSync,
+  getDisplayUserName,
 } from '../services/sarvestanBridge';
 import { getPrivateFiles, getUserBadges, getMoodleFileUrl, downloadMoodleFile } from '../services/moodle/api';
+import { getDownloadedFilesList, removeDownloadedFile, getCachedFileBlob } from '../services/offlineCache';
 import {
   isMoodleNotificationEnabled,
   setMoodleNotificationEnabled,
@@ -45,6 +47,8 @@ import {
 import DocumentViewerModal from '../components/DocumentViewerModal';
 import UpdateModal from '../components/UpdateModal';
 import { checkForUpdate, CURRENT_VERSION } from '../services/updater';
+import { ANIMATION_LEVELS, useAnimationLevel } from '../services/animationSettings';
+import { useAppIcon, MehestanAppIconPreview } from '../services/appIcon';
 import { cleanPersianText, toFaDigits, formatFileSizeFa } from '../utils/persianUtils';
 
 function GithubIcon({ className = 'w-4 h-4' }) {
@@ -83,6 +87,8 @@ function SarvestanIcon({ className = 'w-4 h-4' }) {
 export default function SettingsScreen() {
   const { session, siteInfo, assignments, logout } = useMoodleAuth();
   const [msg, setMsg] = useState('');
+  const [animLevel, setAnimLevel] = useAnimationLevel();
+  const { currentIcon, activeMeta: activeIconMeta, changeIcon, changing: changingIcon, icons: appIcons } = useAppIcon();
 
   const [notifsEnabled, setNotifsEnabled] = useState(isMoodleNotificationEnabled());
   const [privateFiles, setPrivateFiles] = useState([]);
@@ -92,6 +98,50 @@ export default function SettingsScreen() {
   const [loadingBadges, setLoadingBadges] = useState(false);
   const [downloadingUrl, setDownloadingUrl] = useState(null);
   const [previewFile, setPreviewFile] = useState(null);
+  const [downloadedFiles, setDownloadedFiles] = useState(() => getDownloadedFilesList());
+
+  useEffect(() => {
+    const onDlUpdate = (e) => {
+      setDownloadedFiles(Array.isArray(e?.detail) ? e.detail : getDownloadedFilesList());
+    };
+    window.addEventListener('mehestanDownloadedFilesChanged', onDlUpdate);
+    return () => window.removeEventListener('mehestanDownloadedFilesChanged', onDlUpdate);
+  }, []);
+
+  const handleOpenOfflineFileWithApp = async (item) => {
+    if (item.uri && window.NativeNotifier?.openSavedUri) {
+      window.NativeNotifier.openSavedUri(item.uri, item.mimetype || '*/*');
+      return;
+    }
+    const cached = item.fileUrl ? await getCachedFileBlob(item.fileUrl) : null;
+    if (cached?.blob && window.NativeNotifier?.openFileWithApp) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const b64 = String(reader.result || '').split(',')[1];
+        if (b64) window.NativeNotifier.openFileWithApp(b64, item.savedName || item.filename, item.mimetype || '*/*');
+      };
+      reader.readAsDataURL(cached.blob);
+    }
+  };
+
+  const handleShareOfflineFile = async (item) => {
+    const cached = item.fileUrl ? await getCachedFileBlob(item.fileUrl) : null;
+    if (cached?.blob && window.NativeNotifier?.shareFile) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const b64 = String(reader.result || '').split(',')[1];
+        if (b64) window.NativeNotifier.shareFile(b64, item.savedName || item.filename, item.mimetype || '*/*');
+      };
+      reader.readAsDataURL(cached.blob);
+      return;
+    }
+    if (cached?.blob && navigator.share) {
+      try {
+        const file = new File([cached.blob], item.savedName || item.filename, { type: item.mimetype || 'application/octet-stream' });
+        await navigator.share({ files: [file], title: item.savedName || item.filename });
+      } catch {}
+    }
+  };
 
   // وضعیت به‌روزرسانی درون‌برنامه‌ای مشابه سروستان
   const [updateState, setUpdateState] = useState({
@@ -197,9 +247,12 @@ export default function SettingsScreen() {
     loadBadges();
   }, [session, siteInfo]);
 
+  const [, setSarvSyncTick] = useState(0);
+
   // شنود تایید همگام‌سازی از طرف سروستان
   useEffect(() => {
     const onSarvestanSync = () => {
+      setSarvSyncTick((t) => t + 1);
       setMsg('برنامه هفتگی و رنگ‌بندی دروس با موفقیت از سروستان دریافت و همگام شد.');
       setTimeout(() => setMsg(''), 4000);
     };
@@ -281,7 +334,7 @@ export default function SettingsScreen() {
         <div className="space-y-2 text-xs text-neutral">
           <div className="flex justify-between items-center py-1 border-b border-base-500/15">
             <span>نام و نام خانوادگی:</span>
-            <span className="font-black text-base-content">{cleanPersianText(siteInfo?.fullname) || '—'}</span>
+            <span className="font-black text-base-content">{getDisplayUserName(siteInfo) || '—'}</span>
           </div>
           <div className="flex justify-between items-center py-1 border-b border-base-500/15">
             <span>شماره دانشجویی / کاربری:</span>
@@ -637,6 +690,89 @@ export default function SettingsScreen() {
         </div>
       </div>
 
+      {/* تنظیمات انیمیشن و جلوه‌های بصری (۳ سطحی) */}
+      <div className="sarv-card p-4 space-y-3 shadow-sm">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-black text-base-content flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-primary" />
+            <span>سطح انیمیشن و شیشه مایع</span>
+          </h3>
+          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
+            {ANIMATION_LEVELS.find((a) => a.level === animLevel)?.shortLabel || 'متوازن'}
+          </span>
+        </div>
+        <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-base-500/15 border border-base-500/20">
+          {ANIMATION_LEVELS.map((item) => {
+            const active = animLevel === item.level;
+            return (
+              <button
+                key={item.level}
+                type="button"
+                onClick={() => setAnimLevel(item.level)}
+                className={`py-2 px-2 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                  active
+                    ? 'bg-primary text-primary-content shadow-xs'
+                    : 'text-neutral hover:text-base-content'
+                }`}
+              >
+                {item.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-[10.5px] text-neutral leading-relaxed">
+          {ANIMATION_LEVELS.find((a) => a.level === animLevel)?.description}
+        </p>
+      </div>
+
+      {/* انتخاب آیکون ۱۴ رنگ لانچر اندروید */}
+      <div className="sarv-card p-4 space-y-3 shadow-sm">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-black text-base-content flex items-center gap-2">
+            <Palette className="w-4 h-4 text-primary" />
+            <span>شخصی‌سازی آیکون اپلیکیشن (۱۴ رنگ)</span>
+          </h3>
+          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
+            {activeIconMeta.name}
+          </span>
+        </div>
+        <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+          {appIcons.map((icon) => {
+            const isSelected = currentIcon === icon.id;
+            return (
+              <button
+                key={icon.id}
+                type="button"
+                disabled={changingIcon}
+                onClick={async () => {
+                  await changeIcon(icon.id);
+                  setMsg(`آیکون برنامه به «${icon.name}» تغییر یافت.`);
+                  setTimeout(() => setMsg(''), 3500);
+                }}
+                className={`p-1.5 rounded-2xl flex flex-col items-center gap-1 transition cursor-pointer border ${
+                  isSelected
+                    ? 'border-primary bg-primary/10 shadow-xs'
+                    : 'border-base-500/20 hover:bg-base-500/10'
+                }`}
+                title={icon.desc}
+              >
+                <div className="relative">
+                  <MehestanAppIconPreview icon={icon} size={38} className="rounded-xl shadow-xs" />
+                  {isSelected && (
+                    <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-primary text-primary-content grid place-items-center shadow-xs">
+                      <Check className="w-2.5 h-2.5" />
+                    </span>
+                  )}
+                </div>
+                <span className="text-[9.5px] font-bold text-base-content truncate w-full text-center">
+                  {icon.name}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* اعلان‌ها و هشدارهای سیستمی مودل */}
       <div className="sarv-card p-4 space-y-3 shadow-sm border-primary/25 bg-primary/5">
         <div className="flex items-center justify-between">
@@ -750,6 +886,88 @@ export default function SettingsScreen() {
         <p className="text-[11px] text-neutral leading-relaxed">
           مهستان یک کلاینت مدرن، مستقل و متن‌باز برای سامانه آموزش مجازی دانشگاه صنعتی خواجه نصیرالدین طوسی (KNTU Moodle) است که بر پایه‌ی دیزاین‌سیستم بومی Sarv UI و متصل به زیست‌بوم دانشجویی سروستان توسعه یافته است.
         </p>
+      </div>
+
+      {/* فایل‌های دانلودشده و آفلاین */}
+      <div className="sarv-card p-4 space-y-3 shadow-sm">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-black text-base-content flex items-center gap-2">
+            <Download className="w-4 h-4 text-primary" />
+            <span>فایل‌های دانلودشده و آفلاین</span>
+          </h3>
+          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
+            {toFaDigits(downloadedFiles.length)} فایل
+          </span>
+        </div>
+        {downloadedFiles.length === 0 ? (
+          <p className="text-[11px] text-neutral leading-relaxed">
+            هنوز فایلی دانلود نشده است. فایل‌های دریافت‌شده از دروس در اینجا برای دسترسی آفلاین، اشتراک‌گذاری و باز کردن سریع نگهداری می‌شوند.
+          </p>
+        ) : (
+          <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+            {downloadedFiles.map((item) => (
+              <div
+                key={item.id || item.fileUrl || item.filename}
+                className="p-2.5 rounded-xl bg-base-500/10 border border-base-500/20 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-base-content truncate">
+                    {cleanPersianText(item.savedName || item.filename)}
+                  </p>
+                  <p className="text-[10px] text-neutral truncate">
+                    {item.size ? formatFileSizeFa(item.size) : 'ذخیره‌شده'}
+                    {item.displayPath ? ` • ${item.displayPath}` : ''}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewFile({
+                        filename: item.savedName || item.filename,
+                        fileurl: item.fileUrl,
+                        mimetype: item.mimetype,
+                        filesize: item.size,
+                      })
+                    }
+                    className="p-1.5 rounded-lg bg-base-500/20 hover:bg-base-500/35 text-primary cursor-pointer"
+                    title="پیش‌نمایش آفلاین"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                  </button>
+                  {(item.uri || window.NativeNotifier?.openFileWithApp) && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenOfflineFileWithApp(item)}
+                      className="p-1.5 rounded-lg bg-base-500/20 hover:bg-base-500/35 text-base-content cursor-pointer"
+                      title="باز کردن با برنامه"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  {(window.NativeNotifier?.shareFile || navigator.share) && (
+                    <button
+                      type="button"
+                      onClick={() => handleShareOfflineFile(item)}
+                      className="p-1.5 rounded-lg bg-base-500/20 hover:bg-base-500/35 text-base-content cursor-pointer"
+                      title="اشتراک‌گذاری"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => removeDownloadedFile(item)}
+                    className="p-1.5 rounded-lg bg-danger/10 hover:bg-danger/20 text-danger cursor-pointer"
+                    title="حذف از لیست و کش آفلاین"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* عملیات حساب و پاک‌سازی حافظه */}

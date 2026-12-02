@@ -240,11 +240,14 @@ function handleIncomingSarvestanDataUrl(url) {
     if (url.includes('data=')) {
       const parts = url.split('data=');
       if (parts.length > 1) {
-        raw = parts[1].split('&')[0];
+        raw = parts[1].split('&')[0].split('#')[0];
       }
     }
     if (raw) {
-      const decoded = decodeURIComponent(raw);
+      let decoded = decodeURIComponent(raw);
+      if (decoded.startsWith('%7B') || decoded.startsWith('%5B')) {
+        decoded = decodeURIComponent(decoded);
+      }
       saveSyncedSarvestanData(decoded);
       return true;
     }
@@ -260,25 +263,38 @@ function handleIncomingSarvestanDataUrl(url) {
 export function setupDeepLinkListener(onTokenReceived) {
   let removeCapacitorListener = null;
 
+  const processIncomingUrl = (fullUrl) => {
+    try {
+      if (!fullUrl) return;
+      if (fullUrl.includes('sync-schedule') || fullUrl.includes('sarvestan-data')) {
+        handleIncomingSarvestanDataUrl(fullUrl);
+        return;
+      }
+
+      if (fullUrl.includes('moodlemobile://') || fullUrl.includes('mehestan://')) {
+        const parsed = parseMoodleSSOResponse(fullUrl);
+        if (parsed.success && parsed.token) {
+          onTokenReceived(parsed);
+        }
+      }
+    } catch (err) {
+      console.error('Error handling deep link URL:', err);
+    }
+  };
+
   if (Capacitor.isNativePlatform()) {
+    // بررسی لینک بازگشتی در شروع سرد (Cold Start) اپلیکیشن
+    App.getLaunchUrl()
+      .then((launchData) => {
+        if (launchData?.url) {
+          processIncomingUrl(launchData.url);
+        }
+      })
+      .catch(() => {});
+
     // شنود باز شدن اپلیکیشن با custom url scheme در اندروید
     App.addListener('appUrlOpen', (event) => {
-      try {
-        const fullUrl = event?.url || '';
-        if (fullUrl.includes('sync-schedule') || fullUrl.includes('sarvestan-data')) {
-          handleIncomingSarvestanDataUrl(fullUrl);
-          return;
-        }
-
-        if (fullUrl && (fullUrl.includes('moodlemobile://') || fullUrl.includes('mehestan://'))) {
-          const parsed = parseMoodleSSOResponse(fullUrl);
-          if (parsed.success && parsed.token) {
-            onTokenReceived(parsed);
-          }
-        }
-      } catch (err) {
-        console.error('Error handling deep link URL:', err);
-      }
+      processIncomingUrl(event?.url || '');
     }).then((handle) => {
       removeCapacitorListener = handle;
     });

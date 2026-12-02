@@ -116,3 +116,94 @@ export async function getCachedFileBlob(fileUrl) {
     return null;
   }
 }
+
+export async function getAllCachedFiles() {
+  try {
+    const db = await openDb();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_FILES, 'readonly');
+      const req = tx.objectStore(STORE_FILES).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteCachedFileBlob(fileUrl) {
+  if (!fileUrl) return false;
+  try {
+    const db = await openDb();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_FILES, 'readwrite');
+      tx.objectStore(STORE_FILES).delete(fileUrl);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
+
+const DOWNLOADED_FILES_KEY = 'mehestan_downloaded_files';
+
+export function getDownloadedFilesList() {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(DOWNLOADED_FILES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordDownloadedFile(entry) {
+  if (typeof window === 'undefined' || !entry) return [];
+  try {
+    const list = getDownloadedFilesList();
+    const key = entry.fileUrl || entry.savedName || entry.filename;
+    const filtered = list.filter((item) => (item.fileUrl || item.savedName || item.filename) !== key);
+    const next = [
+      {
+        id: entry.id || `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        filename: entry.filename || entry.savedName || 'file',
+        savedName: entry.savedName || entry.filename || 'file',
+        fileUrl: entry.fileUrl || '',
+        displayPath: entry.displayPath || '',
+        uri: entry.uri || '',
+        mimetype: entry.mimetype || 'application/octet-stream',
+        size: Number(entry.size) || 0,
+        downloadedAt: entry.downloadedAt || Date.now(),
+      },
+      ...filtered,
+    ].slice(0, 100);
+    localStorage.setItem(DOWNLOADED_FILES_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent('mehestanDownloadedFilesChanged', { detail: next }));
+    return next;
+  } catch {
+    return [];
+  }
+}
+
+export async function removeDownloadedFile(item) {
+  if (!item) return [];
+  try {
+    if (item.fileUrl) {
+      await deleteCachedFileBlob(item.fileUrl);
+    }
+    const list = getDownloadedFilesList();
+    const next = list.filter((x) => x.id !== item.id && (item.fileUrl ? x.fileUrl !== item.fileUrl : true));
+    localStorage.setItem(DOWNLOADED_FILES_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent('mehestanDownloadedFilesChanged', { detail: next }));
+    return next;
+  } catch {
+    return [];
+  }
+}
+
+export function isFileDownloaded(fileUrl, filename = '') {
+  const list = getDownloadedFilesList();
+  return list.some((item) => (fileUrl && item.fileUrl === fileUrl) || (filename && item.filename === filename));
+}

@@ -18,6 +18,8 @@ import {
   getSarvestanCourses,
   getToneForCourse,
   getCourseSarvestanInfo,
+  getSarvestanProfile,
+  getDisplayUserName,
   TONE_STYLES,
   initSarvestanBridgeListener,
 } from '../services/sarvestanBridge';
@@ -28,13 +30,20 @@ export default function HomeScreen({ onSelectCourse, onGoToAssignments }) {
   const { siteInfo, courses, assignments, loading } = useMoodleAuth();
   const [selectedAssignment, setSelectedAssignment] = useState(null);
   const [sarvCourses, setSarvCourses] = useState(() => getSarvestanCourses());
+  const [sarvProfile, setSarvProfile] = useState(() => getSarvestanProfile());
 
-  // دریافت بلادرنگ اطلاعات و تغییرات دروس از سروستان
+  // دریافت بلادرنگ اطلاعات و تغییرات دروس و پروفایل از سروستان
   useEffect(() => {
-    const cleanup = initSarvestanBridgeListener(() => {
+    const refreshSarv = () => {
       setSarvCourses(getSarvestanCourses());
-    });
-    return cleanup;
+      setSarvProfile(getSarvestanProfile());
+    };
+    const cleanup = initSarvestanBridgeListener(refreshSarv);
+    window.addEventListener('sarvestanDataSynced', refreshSarv);
+    return () => {
+      cleanup();
+      window.removeEventListener('sarvestanDataSynced', refreshSarv);
+    };
   }, []);
 
   const nowSec = Math.floor(Date.now() / 1000);
@@ -44,7 +53,9 @@ export default function HomeScreen({ onSelectCourse, onGoToAssignments }) {
 
   const nearestAssignment = pendingAssignments[0];
   const nearestTiming = nearestAssignment ? formatAssignmentTiming(nearestAssignment.duedate) : null;
-  const displayName = cleanPersianText(siteInfo?.fullname) || 'دانشجوی گرامی';
+  const firstName = getDisplayUserName(siteInfo, { firstNameOnly: true });
+  const displayName = getDisplayUserName(siteInfo);
+  const profileSubline = [sarvProfile?.major, sarvProfile?.faculty].map((v) => cleanPersianText(v || '')).filter(Boolean).join(' • ');
 
   return (
     <div className="p-3.5 sm:p-4 space-y-4 max-w-2xl mx-auto w-full min-w-0">
@@ -75,15 +86,20 @@ export default function HomeScreen({ onSelectCourse, onGoToAssignments }) {
           <div className="flex-1 min-w-0 text-right flex flex-col justify-between py-0.5">
             <div>
               <h2 className="text-[16px] sm:text-[17px] font-black text-base-content leading-snug truncate">
-                {displayName}
+                سلام، {firstName}
               </h2>
+              {displayName && displayName !== firstName && (
+                <p className="text-[11px] font-bold text-neutral/85 truncate mt-0.5">
+                  {displayName}
+                </p>
+              )}
               {siteInfo?.username && (
                 <p className="text-[11.5px] font-medium mt-0.5 truncate">
                   <span className="font-mono text-base-content font-bold">{toFaDigits(siteInfo.username)}</span>
                 </p>
               )}
               <p className="text-[11px] text-neutral font-medium mt-0.5 truncate">
-                {siteInfo?.sitename || 'دانشگاه صنعتی خواجه نصیرالدین طوسی'}
+                {profileSubline || siteInfo?.sitename || 'دانشگاه صنعتی خواجه نصیرالدین طوسی'}
               </p>
             </div>
 

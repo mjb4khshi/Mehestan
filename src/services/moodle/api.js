@@ -1,5 +1,5 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
-import { cacheFileBlob } from '../offlineCache';
+import { cacheFileBlob, recordDownloadedFile } from '../offlineCache';
 
 export function shouldUseDevProxy() {
   if (typeof window === 'undefined') return false;
@@ -355,44 +355,111 @@ function triggerSilentIframeDownload(url) {
   iframe.src = url;
 }
 
+function blobToBase64String(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = String(reader.result || '');
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+function guessMimeType(filename, fallback = 'application/octet-stream') {
+  const lower = String(filename || '').toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.txt')) return 'text/plain';
+  if (lower.endsWith('.zip')) return 'application/zip';
+  if (lower.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (lower.endsWith('.pptx')) return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  return fallback;
+}
+
 /**
- * دانلود مستقیم و درون‌برنامه‌ای فایل‌های مودل بدون باز شدن تب یا صفحه خارجی مرورگر
+ * دانلود مستقیم و درون‌برنامه‌ای فایل‌های مودل بدون باز شدن تب یا آیفریم مخفی
  */
-export async function downloadMoodleFile(fileUrl, filename, token) {
-  if (!fileUrl) {
+export async function downloadMoodleFile(fileUrl, filename, token, options = {}) {
+  const preloadedBlob = options?.blob || null;
+  if (!fileUrl && !preloadedBlob) {
     throw new Error('آدرس فایل معتبر نیست.');
   }
 
-  const cleanFilename = filename || fileUrl.split('/').pop().split('?')[0] || 'moodle_file';
+  const cleanFilename =
+    filename ||
+    (fileUrl ? fileUrl.split('/').pop().split('?')[0] : '') ||
+    'moodle_file';
 
-  // در حالت دمو یا فایل‌های نمونه، یک فایل محتوای درون‌برنامه‌ای تولید و بلافاصله ذخیره می‌شود
-  if (!token || token.startsWith('demo_') || fileUrl.includes('/demo/')) {
-    const sampleContent = `فایل دریافت شده از سامانه مودل مهستان\nنام فایل: ${cleanFilename}\nتاریخ دریافت: ${new Date().toLocaleString('fa-IR')}\nوضعیت: دانلود مستقیم درون‌برنامه‌ای`;
-    const blob = new Blob([sampleContent], { type: 'text/plain;charset=utf-8' });
-    triggerBlobDownload(blob, cleanFilename.includes('.') ? cleanFilename : `${cleanFilename}.txt`);
-    return { success: true };
-  }
+  let blob = preloadedBlob;
+  const cacheKey = fileUrl || `local://${cleanFilename}_${Date.now()}`;
 
-  const authenticatedUrl = getMoodleFileUrl(fileUrl, token);
+  if (!blob) {
+    if (!token || token.startsWith('demo_') || fileUrl.includes('/demo/')) {
+      const sampleContent = `فایل دریافت شده از سامانه مودل مهستان\nنام فایل: ${cleanFilename}\nتاریخ دریافت: ${new Date().toLocaleString('fa-IR')}\nوضعیت: دانلود مستقیم درون‌برنامه‌ای`;
+      blob = new Blob([sampleContent], { type: 'text/plain;charset=utf-8' });
+    } else {
+      const authenticatedUrl = getMoodleFileUrl(fileUrl, token);
+      const fetchUrl = shouldUseDevProxy()
+        ? `/api/moodle-proxy?url=${encodeURIComponent(authenticatedUrl)}`
+        : authenticatedUrl;
 
-  const fetchUrl = shouldUseDevProxy()
-    ? `/api/moodle-proxy?url=${encodeURIComponent(authenticatedUrl)}`
-    : authenticatedUrl;
-
-  try {
-    const res = await fetch(fetchUrl);
-    if (!res.ok) {
-      throw new Error(`خطای دریافت فایل از مودل (${res.status})`);
+      const res = await fetch(fetchUrl);
+      if (!res.ok) {
+        throw new Error(`خطای دریافت فایل از مودل (${res.status})`);
+      }
+      blob = await res.blob();
     }
-    const blob = await res.blob();
-    cacheFileBlob(fileUrl, cleanFilename, blob).catch(() => {});
-    triggerBlobDownload(blob, cleanFilename);
-    return { success: true };
-  } catch (err) {
-    console.error('In-app blob download error, triggering silent background download:', err);
-    triggerSilentIframeDownload(authenticatedUrl);
-    return { success: true };
   }
+
+  const mimeType = options?.mimetype || blob.type || guessMimeType(cleanFilename);
+  await cacheFileBlob(cacheKey, cleanFilename, blob).catch(() => {});
+
+  let nativeResult = null;
+  if (typeof window !== 'undefined' && window.NativeNotifier?.saveFileToDownloads) {
+    try {
+      const b64 = await blobToBase64String(blob);
+      const rawJson = window.NativeNotifier.saveFileToDownloads(b64, cleanFilename, mimeType);
+      const parsed = JSON.parse(rawJson || '{}');
+      if (parsed.ok) {
+        nativeResult = parsed;
+      } else {
+        throw new Error(parsed.error || 'خطا در ذخیره فایل در حافظه دستگاه');
+      }
+    } catch (nativeErr) {
+      console.error('Native saveFileToDownloads failed:', nativeErr);
+      throw nativeErr;
+    }
+  } else {
+    triggerBlobDownload(blob, cleanFilename);
+  }
+
+  const record = {
+    filename: cleanFilename,
+    savedName: nativeResult?.savedName || cleanFilename,
+    fileUrl: cacheKey,
+    displayPath: nativeResult?.displayPath || '',
+    uri: nativeResult?.uri || '',
+    mimetype: mimeType,
+    size: nativeResult?.size || blob.size || 0,
+    downloadedAt: Date.now(),
+  };
+
+  recordDownloadedFile(record);
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('mehestanFileDownloaded', {
+        detail: { ...record, blob },
+      })
+    );
+  }
+
+  return { success: true, ...record };
 }
 
 /**

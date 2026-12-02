@@ -58,9 +58,10 @@ import {
   getSarvestanCourses,
   getToneForCourse,
   getCourseSarvestanInfo,
+  getDisplayUserName,
   TONE_STYLES,
 } from '../services/sarvestanBridge';
-import { cacheCourseContents, getCachedCourseContents } from '../services/offlineCache';
+import { cacheCourseContents, getCachedCourseContents, isFileDownloaded } from '../services/offlineCache';
 import { cleanCourseName, cleanCourseCode, cleanPersianText, toFaDigits, formatFileSizeFa } from '../utils/persianUtils';
 
 const COURSE_TABS = [
@@ -74,13 +75,31 @@ export default function CourseDetailScreen({ course, onBack }) {
   const { session, siteInfo, assignments, courses = [] } = useMoodleAuth();
   const [activeTab, setActiveTab] = useState('content');
 
-  const sarvCourses = React.useMemo(() => getSarvestanCourses(), []);
+  const [sarvCourses, setSarvCourses] = useState(() => getSarvestanCourses());
+  useEffect(() => {
+    const onSync = () => setSarvCourses(getSarvestanCourses());
+    window.addEventListener('sarvestanDataSynced', onSync);
+    return () => window.removeEventListener('sarvestanDataSynced', onSync);
+  }, []);
+
   const sarvInfo = getCourseSarvestanInfo(course, sarvCourses);
   const tone = sarvInfo.color || getToneForCourse(course, courses, sarvCourses);
   const toneStyle = TONE_STYLES[tone] || TONE_STYLES.primary;
   const courseCode = cleanCourseCode(course?.shortname || course?.fullname);
+  const [cachedMoodleTeacher, setCachedMoodleTeacher] = useState(() => {
+    try {
+      return localStorage.getItem(`mehestan_course_teacher_${course?.id}`) || '';
+    } catch {
+      return '';
+    }
+  });
 
-  // داده‌های محتوای درس
+  const [, setDownloadedTick] = useState(0);
+  useEffect(() => {
+    const onDlChange = () => setDownloadedTick((t) => t + 1);
+    window.addEventListener('mehestanDownloadedFilesChanged', onDlChange);
+    return () => window.removeEventListener('mehestanDownloadedFilesChanged', onDlChange);
+  }, []);
   const [contents, setContents] = useState([]);
   const [loadingContents, setLoadingContents] = useState(true);
   const [expandedSections, setExpandedSections] = useState({});
@@ -221,22 +240,47 @@ export default function CourseDetailScreen({ course, onBack }) {
     loadGrades();
   }, [activeTab, course, session, siteInfo]);
 
-  // بارگذاری هم‌کلاسی‌ها و اساتید
+  // بارگذاری هم‌کلاسی‌ها و اساتید (یا واکشی سبک برای پیدا کردن نام استاد در صورت نبود در سروستان)
   useEffect(() => {
-    if (activeTab !== 'participants' || !session || !course) return;
+    if (!session || !course) return;
+    const needParticipants = activeTab === 'participants';
+    const needTeacherFallback = !sarvInfo.professor && !cachedMoodleTeacher && participants.length === 0;
+    if (!needParticipants && !needTeacherFallback) return;
+
     async function loadParticipants() {
-      setLoadingParticipants(true);
+      if (needParticipants) setLoadingParticipants(true);
       try {
         const res = await getEnrolledUsers(session.siteUrl, session.token, course.id);
-        setParticipants(res || []);
+        const list = res || [];
+        setParticipants(list);
+        const teacher = list.find((p) =>
+          Array.isArray(p.roles) &&
+          p.roles.some((r) => /teacher|editingteacher|instructor/i.test(r.shortname || r.name || ''))
+        );
+        if (teacher?.fullname) {
+          const cleanName = cleanPersianText(teacher.fullname);
+          setCachedMoodleTeacher(cleanName);
+          try {
+            localStorage.setItem(`mehestan_course_teacher_${course.id}`, cleanName);
+          } catch {}
+        }
       } catch (err) {
-        console.error('Failed to load participants:', err);
+        if (needParticipants) console.error('Failed to load participants:', err);
       } finally {
-        setLoadingParticipants(false);
+        if (needParticipants) setLoadingParticipants(false);
       }
     }
     loadParticipants();
-  }, [activeTab, course, session]);
+  }, [activeTab, course, session, sarvInfo.professor, cachedMoodleTeacher]);
+
+  const effectiveProfessor = React.useMemo(() => {
+    if (sarvInfo.professor) return sarvInfo.professor;
+    const teacherFromList = participants.find((p) =>
+      Array.isArray(p.roles) &&
+      p.roles.some((r) => /teacher|editingteacher|instructor/i.test(r.shortname || r.name || ''))
+    );
+    return teacherFromList?.fullname ? cleanPersianText(teacherFromList.fullname) : cachedMoodleTeacher;
+  }, [sarvInfo.professor, participants, cachedMoodleTeacher]);
 
   // بارگذاری تالار گفتگو
   useEffect(() => {
@@ -336,7 +380,7 @@ export default function CourseDetailScreen({ course, onBack }) {
       const optimisticPost = {
         id: Date.now(),
         name: newDiscussionSubject.trim(),
-        userfullname: siteInfo?.fullname || 'شما',
+        userfullname: getDisplayUserName(siteInfo) || 'شما',
         created: Math.floor(Date.now() / 1000),
         numreplies: 0,
         message: `<p>${newDiscussionMessage.trim()}</p>`,
@@ -470,12 +514,12 @@ export default function CourseDetailScreen({ course, onBack }) {
           {cleanCourseName(course.fullname)}
         </h2>
 
-        {(sarvInfo.professor || sarvInfo.units || sarvInfo.classTime) && (
+        {(effectiveProfessor || sarvInfo.units || sarvInfo.classTime) && (
           <div className="flex items-center gap-2 pt-1 border-t border-base-500/20 text-xs text-neutral flex-wrap">
-            {sarvInfo.professor && (
+            {effectiveProfessor && (
               <span className="flex items-center gap-1 font-medium">
                 <User className="w-3.5 h-3.5 text-neutral/70" />
-                <span>استاد: {cleanPersianText(sarvInfo.professor)}</span>
+                <span>استاد: {cleanPersianText(effectiveProfessor)}</span>
               </span>
             )}
             {sarvInfo.units && (
@@ -674,15 +718,23 @@ export default function CourseDetailScreen({ course, onBack }) {
                                     type="button"
                                     onClick={() => handleInAppDownload(file.fileurl, file.filename)}
                                     disabled={downloadingUrl === file.fileurl}
-                                    className="px-2.5 py-1.5 rounded-xl bg-primary text-primary-content text-[11px] font-bold hover:brightness-110 active:scale-95 transition flex items-center gap-1 cursor-pointer disabled:opacity-50 shadow-xs"
-                                    title="دانلود مستقیم فایل"
+                                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold hover:brightness-110 active:scale-95 transition flex items-center gap-1 cursor-pointer disabled:opacity-50 shadow-xs ${
+                                      isFileDownloaded(file.fileurl, file.filename)
+                                        ? 'bg-success text-white'
+                                        : 'bg-primary text-primary-content'
+                                    }`}
+                                    title={isFileDownloaded(file.fileurl, file.filename) ? 'ذخیره شده برای مشاهده آفلاین' : 'دانلود مستقیم فایل'}
                                   >
                                     {downloadingUrl === file.fileurl ? (
                                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : isFileDownloaded(file.fileurl, file.filename) ? (
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
                                     ) : (
                                       <Download className="w-3.5 h-3.5" />
                                     )}
-                                    <span className="hidden sm:inline">دانلود</span>
+                                    <span className="hidden sm:inline">
+                                      {isFileDownloaded(file.fileurl, file.filename) ? 'ذخیره شد' : 'دانلود'}
+                                    </span>
                                   </button>
                                 </div>
                               </div>
@@ -826,15 +878,23 @@ export default function CourseDetailScreen({ course, onBack }) {
                                           type="button"
                                           onClick={() => handleInAppDownload(file.fileurl, file.filename)}
                                           disabled={downloadingUrl === file.fileurl}
-                                          className="p-1 px-1.5 rounded-lg text-primary hover:bg-primary/10 transition flex items-center gap-1 font-bold cursor-pointer disabled:opacity-50 text-[11px]"
-                                          title="دریافت فایل"
+                                          className={`p-1 px-1.5 rounded-lg transition flex items-center gap-1 font-bold cursor-pointer disabled:opacity-50 text-[11px] ${
+                                            isFileDownloaded(file.fileurl, file.filename)
+                                              ? 'text-success bg-success-soft'
+                                              : 'text-primary hover:bg-primary/10'
+                                          }`}
+                                          title={isFileDownloaded(file.fileurl, file.filename) ? 'ذخیره شده' : 'دریافت فایل'}
                                         >
                                           {downloadingUrl === file.fileurl ? (
                                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                          ) : isFileDownloaded(file.fileurl, file.filename) ? (
+                                            <CheckCircle2 className="w-3.5 h-3.5" />
                                           ) : (
                                             <Download className="w-3.5 h-3.5" />
                                           )}
-                                          <span className="hidden sm:inline">دانلود</span>
+                                          <span className="hidden sm:inline">
+                                            {isFileDownloaded(file.fileurl, file.filename) ? 'ذخیره شد' : 'دانلود'}
+                                          </span>
                                         </button>
                                       </div>
                                     </div>
